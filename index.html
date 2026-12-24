@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>먼저 멈추시죠</title>
+<meta name="claude:search" content="두 나라가 각자의 지뢰찾기 판을 차례 없이 동시에 여는 풍자 게임. 화면 전체를 고전 지뢰찾기 창 두 개가 꽉 채우고, 가운데 버튼은 버튼에 꽉 찬 미국 국기와 중국 국기 픽셀 그림이다. 촘촘한 회색 타일, 국기 양옆의 빨간 디지털 숫자는 내 점수와 상대 점수다. 열수록 범위가 넓어지고 지뢰도 늘며, 한쪽이 터지면 둘 다 터진다. 2인용 minesweeper, hotseat game.">
+<style>
+:root{color-scheme:light only}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:#c0c0c0;overflow:hidden;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#app{height:100%;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr) minmax(0,1fr)}
+.half{position:relative;overflow:hidden;min-width:0;min-height:0;display:grid;place-items:center}
+canvas{display:block;image-rendering:pixelated;touch-action:none}
+.star{position:absolute;padding:0;border:0;background:none;cursor:default;border-radius:0}
+.star:focus-visible{outline:1px dotted #000;outline-offset:2px}
+.sr{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:599px) and (orientation:portrait){#app{grid-template:minmax(0,1fr) minmax(0,1fr)/minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<h1 class="sr">먼저 멈추시죠</h1>
+<main id="app">
+<section class="half"><canvas aria-label="미국 지뢰밭"></canvas><button class="star" aria-label="새 게임"></button></section>
+<section class="half"><canvas aria-label="중국 지뢰밭"></canvas><button class="star" aria-label="새 게임"></button></section>
+</main>
+<script>{
+/* ───────── 조절값 ───────── */
+const CELL=20,CELL_TOUCH=26;       // 타일 한 칸의 화면 크기(px): 마우스 / 터치
+const DENSITY=.15;                 // 시작할 때의 지뢰 비율
+const GRACE=2;                     // 지뢰가 절대 나오지 않는 처음 몇 번의 클릭(각자)
+const GROW=3;                      // 이 횟수 뒤부터 열 때마다 지뢰가 늘어난다
+const OPEN0=5,ROUNDS=13;           // 처음 열리는 칸 수, 판이 다 열리기까지의 클릭 수
+
+const pick=a=>a[Math.random()*a.length|0];
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const coarse=matchMedia('(pointer:coarse)').matches;
+const GREY='#c0c0c0',LO='#808080',HI='#ffffff';
+
+/* ───────── 픽셀 그림 (1글자 = 1픽셀) ───────── */
+const DIGIT=[,
+ ['...##...','..###...','.####...','...##...','...##...','...##...','...##...','.######.','.######.'],
+ ['.######.','########','##....##','.....###','...####.','.####...','###.....','########','########'],
+ ['#######.','########','......##','..#####.','..#####.','......##','......##','########','#######.'],
+ ['...####.','..##.##.','.##..##.','##...##.','########','########','.....##.','.....##.','.....##.'],
+ ['########','########','##......','#######.','########','......##','......##','########','#######.'],
+ ['.######.','#######.','##......','#######.','########','##....##','##....##','########','.######.'],
+ ['########','########','......##','.....##.','....###.','...###..','...##...','..###...','..##....'],
+ ['.######.','########','##....##','.######.','.######.','##....##','##....##','########','.######.']];
+const INK=[,'#0000f0','#007b00','#f00000','#7b007b','#7b0000','#007b7b','#000000','#6b6b6b'];
+const MINE=['......#......','......#......','..#.#####.#..','...#######...','..##oo#####..','..##oo#####..','#############','..#########..','..#########..','...#######...','..#.#####.#..','......#......','......#......'];
+const FLAG=['....rr','..rrrr','rrrrrr','..rrrr','....rr','.....#','.....#','...####','.#######','.#######'];
+/* 가운데 버튼: 22×22 국기. b 남색, w 흰색, r 빨강, R 중국 빨강, y 노랑 */
+const FLAGS=[(x,y)=>x<11&&y<10?(y%2&&y<9&&(x+(y>>1)%2*2)%4===1?'w':'b'):(y>>1)%2?'w':'r',(()=>{
+ const g=[...Array(22)].map(()=>Array(22).fill('R')),put=(rows,l,t)=>rows.forEach((q,y)=>[...q].forEach((c,x)=>{if(c==='#')g[y+t][x+l]='y'}));
+ put(['....#....','....#....','...###...','#########','.#######.','..#####..','..#####..','.###.###.','.#.....#.'],2,3);
+ for(const[x,y]of[[13,1],[17,4],[17,8],[13,11]])put(['.#.','###','.#.'],x,y);
+ return(x,y)=>g[y][x]})()].map(f=>[...Array(22).keys()].map(y=>[...Array(22).keys()].map(x=>f(x,y)).join('')));
+const FLAGINK={b:'#1b2f7a',w:'#ffffff',r:'#d00000',R:'#e02010',y:'#ffde00'};
+/* 7조각 디지털 숫자, 13×23 */
+const SEG=[[2,1,9,3,1],[9,2,3,9,0],[9,12,3,9,0],[2,19,9,3,1],[1,12,3,9,0],[1,2,3,9,0],[2,10,9,3,1]];
+const LIT={0:'012345',1:'12',2:'01346',3:'01236',4:'1256',5:'02356',6:'023456',7:'012',8:'0123456',9:'012356','-':'6',' ':''};
+const LEDS=Object.fromEntries(Object.entries(LIT).map(([k,on])=>{const g=[...Array(23)].map(()=>Array(13).fill('.'));
+ SEG.forEach(([x,y,w,h,f],i)=>{for(let a=0;a<w;a++)for(let b=0;b<h;b++){const n=Math.abs((f?b:a)-1);if(f?a<n||a>=w-n:b<n||b>=h-n)continue;
+  if(on.includes(i))g[y+b][x+a]='#';else if((x+a+y+b)%2&&g[y+b][x+a]!=='#')g[y+b][x+a]='d'}});return[k,g.map(r=>r.join(''))]}));
+
+/* 그림을 현재 배율로 미리 찍어 둔다 */
+let U=1,S={};
+const q=n=>Math.round(n*U),pen=x=>(X,Y,W,H,f)=>{x.fillStyle=f;x.fillRect(q(X),q(Y),q(X+W)-q(X),q(Y+H)-q(Y))};
+function sprite(w,h,fn){const c=document.createElement('canvas');c.width=Math.round(w*U);c.height=Math.round(h*U);fn(pen(c.getContext('2d')));return c}
+const stamp=(px,rows,col,l=0,t=0)=>rows.forEach((r,y)=>[...r].forEach((c,x)=>col[c]&&px(x+l,y+t,1,1,col[c])));
+function bevel(px,x,y,w,h,t,a,b){for(let i=0;i<t;i++){px(x+i,y+i,w-2*i-1,1,a);px(x+i,y+i,1,h-2*i-1,a);px(x+i+1,y+h-1-i,w-2*i-1,1,b);px(x+w-1-i,y+i+1,1,h-2*i-1,b)}}
+function sprites(){
+ const up=px=>{px(0,0,16,16,GREY);bevel(px,0,0,16,16,2,HI,LO)},down=(px,g=GREY)=>{px(0,0,16,16,g);px(0,0,16,1,LO);px(0,0,1,16,LO)};
+ const mine=px=>stamp(px,MINE,{'#':'#000',o:'#fff'},2,2);
+ S={up:sprite(16,16,up),flag:sprite(16,16,px=>{up(px);stamp(px,FLAG,{r:'#f00000','#':'#000'},4,3)}),
+  n:[...Array(9).keys()].map(k=>sprite(16,16,px=>{down(px);if(k)stamp(px,DIGIT[k],{'#':INK[k]},4,4)})),
+  mine:sprite(16,16,px=>{down(px);mine(px)}),hit:sprite(16,16,px=>{down(px,'#f00000');mine(px)}),
+  wrong:sprite(16,16,px=>{down(px);mine(px);for(let i=0;i<13;i++){px(i+1,i+2,2,1,'#f00000');px(14-i,i+2,2,1,'#f00000')}}),
+  led:Object.fromEntries(Object.entries(LEDS).map(([k,r])=>[k,sprite(13,23,px=>{px(0,0,13,23,'#000');stamp(px,r,{'#':'#ff0000',d:'#7b0000'})})])),
+  star:FLAGS.map(f=>[false,true].map(p=>sprite(28,28,px=>{px(0,0,28,28,LO);px(1,1,26,26,GREY);if(!p)bevel(px,1,1,26,26,2,HI,LO);stamp(px,f,FLAGINK,p?4:3,p?4:3)})))}}
+
+/* ───────── 소리 (M 키로 끄고 켠다) ───────── */
+let ac,sound=true;
+function beep(f,d,v=.05,type='square'){if(!sound)return;try{ac??=new AudioContext();const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime;o.type=type;o.frequency.setValueAtTime(f,t);if(d>.4)o.frequency.exponentialRampToValueAtTime(30,t+d);g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.0001,t+d);o.connect(g).connect(ac.destination);o.start();o.stop(t+d)}catch{}}
+
+/* ───────── 상태 ───────── */
+const B=[...document.querySelectorAll('.half')].map((el,k)=>({k,el,cv:el.querySelector('canvas'),btn:el.querySelector('button')}));
+let C,R,L,active=0,play=false,over=false,gen=0,keys=false,growth=1.4;
+const N=()=>C*R;
+const range=n=>[...Array(n).keys()];
+const hidden=b=>range(N()).filter(i=>!b.open[i]);
+
+/* 화면 절반을 꽉 채우도록 칸 수를 정한다 */
+function layout(){
+ const r=B[0].el.getBoundingClientRect(),d=devicePixelRatio||1,t=coarse?CELL_TOUCH:CELL;
+ U=Math.max(16,Math.round(t*d))/16; // 한 칸은 항상 정수 픽셀
+ const W=Math.ceil(r.width*d),H=Math.ceil(r.height*d),w=Math.floor(W/U),h=Math.floor(H/U);
+ C=Math.max(8,Math.floor((w-20)/16));R=Math.max(5,Math.floor((h-62)/16));
+ const bw=C*16+6,pad=Math.max(3,Math.floor((w-bw)/2)),spare=h-62-R*16;
+ L={W,H,w,h,bw,x:pad,hud:35+Math.max(0,Math.floor(spare*.6)),top:7};
+ L.by=L.top+L.hud+Math.min(7,5+Math.max(0,Math.floor(spare*.2)));
+ L.nd=Math.max(3,String(C*R).length);
+ L.star=[Math.floor(w/2)-14,L.top+Math.floor((L.hud-28)/2)];
+ sprites();
+ for(const b of B){b.cv.width=W;b.cv.height=H;b.x=b.cv.getContext('2d')}
+ place();
+}
+/* 게임 도중 창 크기가 바뀌면 판은 그대로 두고 비율만 맞춘다 */
+function place(){for(const b of B){const r=b.el.getBoundingClientRect(),s=Math.min(r.width/L.W,r.height/L.H),d=devicePixelRatio||1,k=Math.abs(s*d-1)<.01?1/d:s;
+ b.cv.style.width=L.W*k+'px';b.cv.style.height=L.H*k+'px';
+ const q=b.cv.getBoundingClientRect(),z=U*k;Object.assign(b.btn.style,{left:q.left-r.left+L.star[0]*z+'px',top:q.top-r.top+L.star[1]*z+'px',width:28*z+'px',height:28*z+'px'})}}
+
+function start(){
+ gen++;layout();
+ const n=N(),safe=n*(1-DENSITY);
+ let lo=1,hi=4;for(let k=0;k<40;k++){const g=(lo+hi)/2;let s=0;for(let j=0;j<ROUNDS;j++)s+=OPEN0*g**j;s<safe?lo=g:hi=g}growth=lo;
+ const nb=range(n).map(i=>{const y=i/C|0,x=i%C,o=[];for(let a=-1;a<2;a++)for(let c=-1;c<2;c++)if((a||c)&&y+a>=0&&y+a<R&&x+c>=0&&x+c<C)o.push(i+a*C+c);return o});
+ for(const b of B)Object.assign(b,{nb,mine:new Uint8Array(n),num:new Uint8Array(n),open:new Uint8Array(n),flag:new Uint8Array(n),mines:0,flags:0,r:0,down:null,blast:null,cur:(R>>1)*C+(C>>1),led:[],score:0});
+ active=0;play=false;over=false;B.forEach(paint);
+}
+function setMine(b,i,v){if(b.mine[i]===v)return;b.mine[i]=v;b.mines+=v?1:-1;for(const j of b.nb[i])b.num[j]+=v?1:-1}
+const spare=(b,i)=>hidden(b).filter(j=>!b.mine[j]&&j!==i&&!b.nb[i].includes(j));
+function setFlag(b,i,v){if(b.flag[i]!==v){b.flag[i]=v;b.flags+=v?1:-1}}
+function mark(b,i){if(over||b.open[i])return;setFlag(b,i,b.flag[i]?0:1);beep(620,.03,.03);paint(b)}
+
+
+/* ───────── 그리기 ───────── */
+const at=i=>[L.x+3+i%C*16,L.by+3+(i/C|0)*16];
+function paint(b){
+ const x=b.x,px=pen(x),e=q(2);
+ x.fillStyle=GREY;x.fillRect(0,0,L.W,L.H);
+ /* 바깥 테두리는 캔버스 끝까지 */
+ x.fillStyle=HI;x.fillRect(0,0,L.W,e);x.fillRect(0,0,e,L.H);x.fillStyle=LO;x.fillRect(L.W-e,q(1),e,L.H);x.fillRect(q(1),L.H-e,L.W,e);
+ bevel(px,L.x,L.top,L.bw,L.hud,2,LO,HI);
+ bevel(px,L.x,L.by,L.bw,R*16+6,3,LO,HI);
+ const t=now(),press=new Set;
+ if(b.down&&!over){if(b.down.chord)[b.down.i,...b.nb[b.down.i]].forEach(j=>!b.open[j]&&!b.flag[j]&&press.add(j));else if(!b.open[b.down.i]&&!b.flag[b.down.i])press.add(b.down.i)}
+ const T=q(16),ox=q(L.x+3),oy=q(L.by+3);
+ for(let i=0;i<N();i++){let s=b.open[i]?S.n[b.num[i]]:press.has(i)?S.n[0]:b.flag[i]?S.flag:S.up;
+  if(b.blast&&!b.open[i]&&t>=b.blast.at[i]){if(i===b.blast.i)s=S.hit;else if(b.mine[i]&&!b.flag[i])s=S.mine;else if(!b.mine[i]&&b.flag[i])s=S.wrong}
+  x.drawImage(s,ox+i%C*T,oy+(i/C|0)*T)}
+ if(keys&&!over&&b.k===active){const[X,Y]=at(b.cur);bevel(px,X+2,Y+2,12,12,1,'#000','#000')}
+ b.led=[];leds(b);star(b)
+}
+const star=b=>b.x.drawImage(S.star[b.k][b.push?1:0],q(L.star[0]),q(L.star[1]));
+/* 왼쪽 = 내 점수, 오른쪽 = 상대 점수 */
+function leds(b){
+ [b.score,B[1-b.k].score].forEach((n,j)=>{const s=String(n).padStart(L.nd,'0');if(b.led[j]===s)return;b.led[j]=s;
+  const w=L.nd*13+2,X=j?L.star[0]+28+5:L.star[0]-5-w,Y=L.top+Math.floor((L.hud-25)/2);
+  const px=pen(b.x);px(X,Y,w,25,'#000');bevel(px,X,Y,w,25,1,LO,HI);[...s].forEach((c,k)=>b.x.drawImage(S.led[c],q(X+1+k*13),q(Y+1)))})}
+
+/* ───────── 규칙 ───────── */
+/* 빈칸(둘레 지뢰 0)이 열리면 숫자가 빙 둘러쌀 때까지 둘레를 이어서 연다 */
+function flood(b,from){let n=0;const st=[...from];
+ while(st.length){const c=st.pop();if(!b.open[c]||b.num[c])continue;for(const j of b.nb[c])if(!b.open[j]){b.open[j]=1;setFlag(b,j,0);n++;st.push(j)}}
+ return n}
+/* i를 처음 열 때 드러날 칸 수와 그중 숫자의 수 */
+function preview(b,i){const seen=new Set([i]),st=[i];let nums=0;while(st.length){const c=st.pop();if(b.num[c]){nums++;continue}for(const j of b.nb[c])if(!seen.has(j)){seen.add(j);st.push(j)}}return[seen.size,nums,seen]}
+/* 초반에 빈 땅이 너무 크게 뚫리면, 아직 아무 숫자에도 닿지 않은 먼 지뢰를 옮겨 와 끊는다(보이는 숫자는 그대로) */
+function tame(b,i,cap){const free=j=>!b.open[j]&&!b.flag[j]&&!b.nb[j].some(k=>b.open[k]);
+ for(let t=0;t<60;t++){const[size,,area]=preview(b,i);if(size<=cap)return;
+  const to=[...area].filter(j=>j!==i&&!b.mine[j]&&!b.nb[i].includes(j)&&free(j)),from=range(N()).filter(j=>b.mine[j]&&!area.has(j)&&free(j));
+  if(!to.length||!from.length)return;setMine(b,pick(from),0);setMine(b,pick(to),1)}}
+/* 누른 칸에서 시작해 안전한 칸을 정해진 수만큼 연다. 숫자 칸 쪽으로 먼저 퍼진다. */
+function spread(b,seeds){
+ let want=Math.max(seeds.length,Math.round(OPEN0*growth**b.r));
+ const cap=want*2+10;if(b.r&&b.r<6)for(const i of seeds)tame(b,i,cap);
+ const seen=new Set(seeds),Q=seeds.map(i=>[0,i]),o=seeds[0];let n=0;
+ while(Q.length&&want>0){let m=0;for(let k=1;k<Q.length;k++)if(Q[k][0]<Q[m][0])m=k;
+  const c=Q[m][1];Q[m]=Q[Q.length-1];Q.pop();
+  if(!seeds.includes(c)&&!b.open[c]&&!b.num[c]&&preview(b,c)[0]>cap)continue;
+  if(!b.open[c]){b.open[c]=1;setFlag(b,c,0);const k=1+flood(b,[c]);n+=k;want-=k}
+  for(const j of b.nb[c])if(!seen.has(j)&&!b.mine[j]&&!b.open[j]){seen.add(j);Q.push([Math.hypot((j/C|0)-(o/C|0),j%C-o%C)+(b.num[j]?0:2.5)+Math.random()*1.5,j])}}
+ return n+flood(b,range(N()).filter(i=>b.open[i]&&!b.num[i]))}
+function move(b,cells){
+ if(over||!cells.length)return;
+ if(!b.r&&!b.mines){const i=cells[0],far=range(N()).filter(j=>j!==i&&!b.nb[i].includes(j));let best=null,low=1e9;
+  /* 첫 칸은 숫자가 보이면서도 조금만 열리는 배치를 고른다 */
+  for(let t=0;t<40&&low>14;t++){const f=[...far],m=[];for(let k=Math.round(N()*DENSITY);k--;){const z=Math.random()*f.length|0;m.push(f[z]);f[z]=f[f.length-1];f.pop()}
+   m.forEach(j=>setMine(b,j,1));const[size,nums]=preview(b,i),v=nums<3?1e6:size;if(!best||v<low){low=v;best=m}m.forEach(j=>setMine(b,j,0))}
+  best.forEach(j=>setMine(b,j,1));play=true}
+ for(const i of cells)if(b.mine[i]){const f=b.r<GRACE?spare(b,i).filter(j=>!cells.includes(j)):[];if(!f.length)return boom(b,i);setMine(b,i,0);setMine(b,pick(f),1)}
+ const got=spread(b,cells);b.r++;b.score+=got;
+ const f0=b.k?330:440;beep(f0,.07);if(got>25)for(let k=1;k<Math.min(8,got/25);k++)setTimeout(()=>beep(f0*(1+k*.2),.05,.04),k*40);
+ if(b.r>GROW)for(let k=Math.max(1,Math.round(N()/200));k--;){const f=hidden(b).filter(j=>!b.mine[j]);if(f.length)setMine(b,pick(f),1)}
+ b.down=null;paint(b);leds(B[1-b.k]);
+}
+/* 숫자 누르기: 둘레의 깃발 수가 숫자와 같으면 나머지 칸을 한꺼번에 연다 */
+function chord(b,i){if(over||!b.open[i])return;const h=b.nb[i].filter(j=>!b.open[j]),t=h.filter(j=>!b.flag[j]);if(t.length&&h.length-t.length===b.num[i])move(b,t)}
+function dig(b,i){if(over||b.open[i]||b.flag[i])return;move(b,[i])}
+
+/* ───────── 폭발: 한쪽이 터지면 다른 쪽도 이어서 터진다 ───────── */
+function blast(b,i,delay){const t=now()+delay,far=Math.hypot(C,R);b.blast={i,at:range(N()).map(j=>calm?t:t+(j===i?0:180+Math.hypot((i/C|0)-(j/C|0),i%C-j%C)/far*1500))};b.until=t+1800;
+ const g=gen;setTimeout(()=>{if(g!==gen)return;beep(170,1.2,.14,'sawtooth');for(let k=0;k<14;k++)setTimeout(()=>g===gen&&beep(70+Math.random()*90,.1,.05,'sawtooth'),180+k*105)},delay)}
+function boom(b,i){
+ play=false;over=true;b.down=null;const o=B[1-b.k];o.down=null;
+ if(!o.mines)for(let k=Math.round(N()*DENSITY);k--;)setMine(o,pick(hidden(o)),1);
+ blast(b,i,0);const m=hidden(o).filter(j=>o.mine[j]);blast(o,pick(m),1300);B.forEach(paint)}
+
+const now=()=>performance.now();
+function frame(){for(const b of B)if(b.blast&&b.until){paint(b);if(now()>b.until)b.until=0}requestAnimationFrame(frame)}
+
+/* ───────── 입력 ───────── */
+for(const b of B){
+ const cell=e=>{const r=b.cv.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*L.W/U-L.x-3,y=(e.clientY-r.top)/r.height*L.H/U-L.by-3;return x<0||y<0||x>=C*16||y>=R*16?-1:(y/16|0)*C+(x/16|0)};
+ const set=d=>{b.down=d;paint(b)};
+ /* 마우스: 왼쪽 = 닫힌 칸 열기, 숫자는 둘레 열기 / 오른쪽 = 깃발만 */
+ b.cv.addEventListener('mousedown',e=>{e.preventDefault();keys=false;active=b.k;const i=cell(e);if(i<0||over)return;
+  if(e.button===2)return mark(b,i);
+  if(e.button===0)set({i,chord:!!b.open[i]})});
+ b.cv.addEventListener('contextmenu',e=>e.preventDefault());
+ b.cv.addEventListener('mousemove',e=>{if(!b.down)return;const i=cell(e);if(i<0)return;if(i!==b.down.i)set({i,chord:!!b.open[i]})});
+ addEventListener('mouseup',e=>{const d=b.down;if(!d||e.button!==0)return;set(null);if(e.target!==b.cv||cell(e)!==d.i)return;d.chord?chord(b,d.i):dig(b,d.i)});
+ /* 터치: 톡 = 열기 또는 둘레 열기, 길게 = 깃발 */
+ let held=0,p=null;
+ b.cv.addEventListener('touchstart',e=>{e.preventDefault();keys=false;clearTimeout(held);const i=cell(e.targetTouches[0]);p=null;active=b.k;if(i<0||over||e.targetTouches.length>1)return set(null);p={i};set({i,chord:!!b.open[i]});
+  held=setTimeout(()=>{if(p&&!b.open[i]){p=null;b.down=null;mark(b,i)}},380)},{passive:false});
+ b.cv.addEventListener('touchmove',e=>{if(p&&cell(e.targetTouches[0])!==p.i){p=null;clearTimeout(held);set(null)}});
+ b.cv.addEventListener('touchend',e=>{e.preventDefault();clearTimeout(held);const d=p;p=null;if(!d)return;set(null);b.open[d.i]?chord(b,d.i):dig(b,d.i)});
+ b.cv.addEventListener('touchcancel',()=>{clearTimeout(held);p=null;set(null)});
+ /* 국기 버튼 = 새 게임 */
+ const push=v=>{if(!!b.push!==v){b.push=v;star(b)}};
+ b.btn.addEventListener('pointerdown',()=>push(true));for(const x of['pointerup','pointerleave','pointercancel'])b.btn.addEventListener(x,()=>push(false));
+ b.btn.addEventListener('contextmenu',e=>e.preventDefault());
+ b.btn.addEventListener('click',e=>{b.push=false;if(e.detail)b.btn.blur();start()});
+}
+/* 키보드: 방향키 이동(가장자리에서 옆 판으로), 스페이스/엔터 열기, F 깃발, M 소리 */
+addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key.toLowerCase();if(k==='m'){sound=!sound;return}
+ const b=B[active],i=b.cur;
+ if(k==='arrowright'&&!active&&i%C===C-1||k==='arrowleft'&&active&&i%C===0){e.preventDefault();keys=true;active=1-active;B[active].cur=i+(active?1-C:C-1);return B.forEach(paint)}
+ const m={arrowleft:i%C?-1:0,arrowright:i%C<C-1?1:0,arrowup:i>=C?-C:0,arrowdown:i<N()-C?C:0}[k];
+ if(m!==undefined){e.preventDefault();document.activeElement.blur();keys=true;b.cur+=m;return paint(b)}
+ if(document.activeElement.classList.contains('star')||over)return;
+ if(k===' '||k==='enter'){e.preventDefault();keys=true;b.open[i]?chord(b,i):dig(b,i)}else if(k==='f'||k==='ㄹ')mark(b,i)});
+
+start();
+let rz=0;addEventListener('resize',()=>{clearTimeout(rz);rz=setTimeout(()=>play||over?place():start(),80)});
+requestAnimationFrame(frame);
+}</script>
+</body>
+</html>
